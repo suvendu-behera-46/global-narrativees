@@ -1,38 +1,92 @@
 """
 Image Generator Module
 ───────────────────────
-1. Calls DALL-E 3 with the provided prompt.
-2. Downloads the generated image to a temp file.
-3. Uploads it to AWS S3 so Instagram gets a public HTTPS URL.
+Generates an image and stores it in a local folder path from config.
+
+IMAGE_PROVIDER options (set in .env):
+  "pollinations" — Pollinations.ai  (free, no API key required, default)
+  "dalle"        — DALL-E 3 via OpenAI API (paid)
+
+Images are saved locally for now.  S3 upload is preserved as a helper
+and will be wired in once AWS credentials are configured.
 """
 
 from __future__ import annotations
 
 import logging
 import os
-import tempfile
+import urllib.parse
 import uuid
 from datetime import datetime, timezone
 
-import boto3
 import requests
-from openai import OpenAI
 
 import config
 
 logger = logging.getLogger(__name__)
-_client = OpenAI(api_key=config.OPENAI_API_KEY)
+
+os.makedirs(config.IMAGES_DIR, exist_ok=True)
 
 
-# ── DALL-E generation ─────────────────────────────────────────────────────────
+def _s3_configured() -> bool:
+    """Returns True when enough AWS settings exist to upload publicly."""
+    return all(
+        [
+            config.AWS_ACCESS_KEY_ID,
+            config.AWS_SECRET_ACCESS_KEY,
+            config.AWS_S3_BUCKET,
+            config.AWS_S3_REGION,
+        ]
+    )
 
-def _generate_with_dalle(prompt: str) -> str:
+
+# ── Filename helper ──────────────────────────────────────────────────────────
+
+def _local_image_path(session_label: str = "") -> str:
+    """Returns a unique path inside the configured image output directory."""
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    uid = uuid.uuid4().hex[:6]
+    prefix = f"{session_label}_" if session_label else ""
+    return os.path.join(config.IMAGES_DIR, f"{prefix}{timestamp}_{uid}.png")
+
+
+# ── Pollinations.ai (free, no API key) ───────────────────────────────────────
+
+def _generate_with_pollinations(prompt: str, dest_path: str) -> str:
     """
-    Calls DALL-E 3 and returns the temporary image URL provided by OpenAI.
+    Calls Pollinations.ai and saves the image to dest_path.
+    Returns dest_path.
+    """
+    encoded = urllib.parse.quote(prompt, safe="")
+    url = (
+        f"https://image.pollinations.ai/prompt/{encoded}"
+        "?width=1024&height=1024&model=flux&nologo=true&enhance=true"
+    )
+    logger.info("Generating image with Pollinations.ai…")
+    resp = requests.get(url, timeout=120)
+    resp.raise_for_status()
+
+    with open(dest_path, "wb") as fh:
+        fh.write(resp.content)
+    logger.info("Pollinations image saved: %s", dest_path)
+    return dest_path
+
+
+# ── DALL-E 3 (OpenAI, paid) ───────────────────────────────────────────────────
+
+def _generate_with_dalle(prompt: str, dest_path: str) -> str:
+    """
+    Calls DALL-E 3, downloads the image, and saves it to dest_path.
+    Returns dest_path.
     Note: OpenAI URLs expire after ~1 hour — always download immediately.
     """
+    from openai import OpenAI
+    if not config.OPENAI_API_KEY:
+        raise ValueError("OPENAI_API_KEY is not set. Switch IMAGE_PROVIDER=pollinations for free usage.")
+    client = OpenAI(api_key=config.OPENAI_API_KEY)
+
     logger.info("Generating image with DALL-E 3…")
-    response = _client.images.generate(
+    response = client.images.generate(
         model=config.OPENAI_IMAGE_MODEL,
         prompt=prompt,
         n=1,
@@ -40,33 +94,29 @@ def _generate_with_dalle(prompt: str) -> str:
         quality="standard",
         response_format="url",
     )
-    url: str = response.data[0].url
-    logger.debug("DALL-E returned URL: %s", url)
-    return url
+    dalle_url: str = response.data[0].url
+    logger.debug("DALL-E returned URL: %s", dalle_url)
 
-
-# ── Download helper ───────────────────────────────────────────────────────────
-
-def _download_image(url: str) -> str:
-    """Downloads image to a temp file and returns the local path."""
-    resp = requests.get(url, timeout=60)
+    resp = requests.get(dalle_url, timeout=60)
     resp.raise_for_status()
 
-    suffix = ".png"
-    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
-    tmp.write(resp.content)
-    tmp.close()
-    logger.debug("Image saved locally: %s", tmp.name)
-    return tmp.name
+    with open(dest_path, "wb") as fh:
+        fh.write(resp.content)
+    logger.info("DALL-E image saved: %s", dest_path)
+    return dest_path
 
 
-# ── S3 upload ─────────────────────────────────────────────────────────────────
+# ── S3 upload (wired in once AWS credentials are ready) ───────────────────────
+# TODO: call _upload_to_s3(local_path) from generate_and_store_image and
+#       return the public URL instead of the local path.
 
 def _upload_to_s3(local_path: str) -> str:
     """
     Uploads the local image to S3 with public-read ACL.
     Returns the public HTTPS URL.
     """
+    import boto3
+
     s3 = boto3.client(
         "s3",
         region_name=config.AWS_S3_REGION,
@@ -97,18 +147,28 @@ def _upload_to_s3(local_path: str) -> str:
 
 # ── Public API ────────────────────────────────────────────────────────────────
 
-def generate_and_upload_image(prompt: str) -> str:
+def generate_and_store_image(prompt: str, session_label: str = "") -> str:
     """
-    Full pipeline: generate → download → upload to S3.
-    Returns the public image URL ready for the Instagram API.
+    Generates an image and saves it to the configured local output path.
+    Returns the local file path.
+
+    When S3 is configured later, call _upload_to_s3(local_path) here
+    and return the resulting public URL instead.
     """
-    dalle_url = _generate_with_dalle(prompt)
-    local_path = _download_image(dalle_url)
+    dest = _local_image_path(session_label)
+    provider = config.IMAGE_PROVIDER
 
-    try:
-        public_url = _upload_to_s3(local_path)
-    finally:
-        # Always clean up temp file
-        os.unlink(local_path)
+    if provider == "dalle":
+        local_path = _generate_with_dalle(prompt, dest)
+    else:
+        # "pollinations" — free default
+        local_path = _generate_with_pollinations(prompt, dest)
 
-    return public_url
+    if _s3_configured():
+        return _upload_to_s3(local_path)
+
+    return local_path
+
+
+# Keep the old name as an alias so existing call-sites keep working
+generate_and_upload_image = generate_and_store_image

@@ -1,0 +1,19 @@
+# Secrets and local env files
+.env
+.env.*.local
+
+# Python virtual environments
+.venv/
+venv/
+
+# Python cache/artifacts
+__pycache__/
+*.py[cod]
+
+# Runtime output
+logs/
+storage/images/
+storage/posted_titles.json
+
+# Editor settings
+.vscode/

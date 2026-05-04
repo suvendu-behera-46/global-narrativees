@@ -105,21 +105,37 @@ def run_post_pipeline(session: PostSession) -> PostResult:
         result.caption = caption
 
         # ── Step 5: Generate image ────────────────────────────────────────────
-        image_url = generate_and_upload_image(image_prompt)
-        result.image_url = image_url
+        image_path = generate_and_upload_image(image_prompt, session.label)
+        result.image_url = image_path
 
         # ── Step 6: Publish ───────────────────────────────────────────────────
         hashtags = content["hashtags"]
         result.hashtags = hashtags
-        media_id = publish_post(image_url, caption, hashtags)
-        result.media_id = media_id
+        media_id = None
+
+        if image_path.startswith("http"):
+            # Public URL available (e.g. after S3 integration) → publish
+            media_id = publish_post(image_path, caption, hashtags)
+            result.media_id = media_id
+        else:
+            # Local file — skip Instagram publish until S3 is configured
+            logger.info(
+                "Image stored locally at %s — Instagram publish skipped "
+                "(configure S3 to enable publishing).",
+                image_path,
+            )
+            result.media_id = None
 
         # ── Step 7: Mark articles as posted ──────────────────────────────────
         mark_titles_as_posted(result.source_titles)
 
         result.success = True
-        logger.info("=== %s post published successfully. Media ID: %s ===",
-                    session.label.upper(), media_id)
+        if media_id:
+            logger.info("=== %s post published successfully. Media ID: %s ===",
+                        session.label.upper(), media_id)
+        else:
+            logger.info("=== %s pipeline completed without Instagram publish ===",
+                        session.label.upper())
 
     except Exception as exc:
         result.error = str(exc)
