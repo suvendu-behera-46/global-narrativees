@@ -1,14 +1,17 @@
 """
 AI Content Engine
 ──────────────────
-Wraps OpenAI calls for every prompt in the pipeline:
+Wraps LLM calls for every prompt in the pipeline:
   1. News filtering
   2. News summarisation
   3. Caption generation
   4. Hashtag generation
   5. Image-prompt generation
 
-All prompts mirror the Prompt Library in the product document.
+Provider is selected via config.LLM_PROVIDER:
+  "groq"   — Llama 3 on Groq (free, default)
+  "openai" — GPT-4o via OpenAI API
+  "claude" — Claude via Anthropic API
 """
 
 from __future__ import annotations
@@ -16,20 +19,73 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from openai import OpenAI
-
 import config
 
 logger = logging.getLogger(__name__)
-_client = OpenAI(api_key=config.OPENAI_API_KEY)
+
+
+# ── Provider clients (lazy, initialised only for the chosen provider) ─────────
+
+def _make_openai_client():
+    from openai import OpenAI
+    if not config.OPENAI_API_KEY:
+        raise ValueError("OPENAI_API_KEY is not set. Add it to .env or switch LLM_PROVIDER.")
+    return OpenAI(api_key=config.OPENAI_API_KEY)
+
+
+def _make_groq_client():
+    from groq import Groq
+    if not config.GROQ_API_KEY:
+        raise ValueError("GROQ_API_KEY is not set. Add it to .env — sign up free at console.groq.com")
+    return Groq(api_key=config.GROQ_API_KEY)
+
+
+def _make_anthropic_client():
+    import anthropic
+    if not config.ANTHROPIC_API_KEY:
+        raise ValueError("ANTHROPIC_API_KEY is not set. Add it to .env or switch LLM_PROVIDER.")
+    return anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY)
+
+
+# Single client instance for the selected provider
+_LLM_PROVIDER = config.LLM_PROVIDER
+
+if _LLM_PROVIDER == "openai":
+    _llm_client = _make_openai_client()
+elif _LLM_PROVIDER == "claude":
+    _llm_client = _make_anthropic_client()
+else:  # "groq" — free default
+    _llm_client = _make_groq_client()
 
 
 # ── Low-level helper ──────────────────────────────────────────────────────────
 
 def _chat(system: str, user: str, temperature: float = 0.7) -> str:
     """Send a chat completion request and return the assistant's text."""
-    response = _client.chat.completions.create(
-        model=config.OPENAI_MODEL,
+    if _LLM_PROVIDER == "openai":
+        response = _llm_client.chat.completions.create(
+            model=config.OPENAI_MODEL,
+            temperature=temperature,
+            messages=[
+                {"role": "system", "content": system.strip()},
+                {"role": "user", "content": user.strip()},
+            ],
+        )
+        return response.choices[0].message.content.strip()
+
+    if _LLM_PROVIDER == "claude":
+        response = _llm_client.messages.create(
+            model=config.CLAUDE_MODEL,
+            max_tokens=1024,
+            temperature=temperature,
+            system=system.strip(),
+            messages=[{"role": "user", "content": user.strip()}],
+        )
+        return response.content[0].text.strip()
+
+    # Groq (default / free)
+    response = _llm_client.chat.completions.create(
+        model=config.GROQ_MODEL,
         temperature=temperature,
         messages=[
             {"role": "system", "content": system.strip()},

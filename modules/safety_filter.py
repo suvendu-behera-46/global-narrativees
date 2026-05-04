@@ -4,19 +4,22 @@ Safety Filter Module
 Checks generated caption + image prompt against Meta content
 policies before publishing.  If unsafe content is detected the
 LLM rewrites the offending text automatically.
+
+Uses the same LLM_PROVIDER as content_engine (groq / openai / claude).
 """
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import TypedDict
-
-from openai import OpenAI
 
 import config
 
 logger = logging.getLogger(__name__)
-_client = OpenAI(api_key=config.OPENAI_API_KEY)
+
+# Reuse the same provider client as content_engine to avoid double-initialisation
+from modules.content_engine import _llm_client, _LLM_PROVIDER
 
 
 # ── Types ─────────────────────────────────────────────────────────────────────
@@ -50,6 +53,49 @@ RESPONSE FORMAT (strict JSON, no markdown fence):
 """
 
 
+# ── Provider-specific JSON chat ───────────────────────────────────────────────
+
+def _chat_json(system: str, user: str) -> str:
+    """
+    Like content_engine._chat() but requests JSON output.
+    OpenAI and Groq support response_format directly;
+    Claude receives an extra instruction in the system prompt.
+    """
+    if _LLM_PROVIDER == "openai":
+        response = _llm_client.chat.completions.create(
+            model=config.OPENAI_MODEL,
+            temperature=0.1,
+            response_format={"type": "json_object"},
+            messages=[
+                {"role": "system", "content": system.strip()},
+                {"role": "user", "content": user.strip()},
+            ],
+        )
+        return response.choices[0].message.content.strip()
+
+    if _LLM_PROVIDER == "claude":
+        response = _llm_client.messages.create(
+            model=config.CLAUDE_MODEL,
+            max_tokens=1024,
+            temperature=0.1,
+            system=system.strip() + "\n\nRespond with valid JSON only — no markdown fences or extra text.",
+            messages=[{"role": "user", "content": user.strip()}],
+        )
+        return response.content[0].text.strip()
+
+    # Groq (default / free) — supports json_object for llama models
+    response = _llm_client.chat.completions.create(
+        model=config.GROQ_MODEL,
+        temperature=0.1,
+        response_format={"type": "json_object"},
+        messages=[
+            {"role": "system", "content": system.strip()},
+            {"role": "user", "content": user.strip()},
+        ],
+    )
+    return response.choices[0].message.content.strip()
+
+
 # ── Core logic ────────────────────────────────────────────────────────────────
 
 def check_and_sanitise(caption: str, image_prompt: str) -> SafetyResult:
@@ -59,25 +105,16 @@ def check_and_sanitise(caption: str, image_prompt: str) -> SafetyResult:
     Always returns a SafetyResult.  If the content was flagged the
     returned caption/image_prompt are the LLM-rewritten safe versions.
     """
-    import json
-
     user_content = (
         f"CAPTION:\n{caption}\n\n"
         f"IMAGE PROMPT:\n{image_prompt}"
     )
 
-    logger.info("Running safety filter…")
-    response = _client.chat.completions.create(
-        model=config.OPENAI_MODEL,
-        temperature=0.1,
-        response_format={"type": "json_object"},
-        messages=[
-            {"role": "system", "content": _SAFETY_SYSTEM.strip()},
-            {"role": "user", "content": user_content},
-        ],
-    )
+    logger.info("Running safety filter… (provider: %s)", _LLM_PROVIDER)
+    raw = _chat_json(_SAFETY_SYSTEM, user_content)
 
-    raw = response.choices[0].message.content.strip()
+    # Strip any accidental markdown fences before parsing
+    raw = raw.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
 
     try:
         data: dict = json.loads(raw)
