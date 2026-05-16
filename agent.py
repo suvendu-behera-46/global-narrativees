@@ -115,8 +115,13 @@ def run_post_pipeline(session: PostSession) -> PostResult:
 
         if image_path.startswith("http"):
             # Public URL available (e.g. after S3 integration) → publish
-            media_id = publish_post(image_path, caption, hashtags)
-            result.media_id = media_id
+            try:
+                media_id = publish_post(image_path, caption, hashtags)
+                result.media_id = media_id
+            except Exception as exc:
+                logger.exception("Instagram publish failed: %s", exc)
+                if config.REQUIRE_INSTAGRAM_PUBLISH:
+                    raise
         else:
             # Local file — skip Instagram publish until S3 is configured
             logger.info(

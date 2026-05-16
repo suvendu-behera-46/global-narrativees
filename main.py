@@ -50,6 +50,16 @@ def _now_utc() -> datetime:
     return datetime.now(pytz.utc)
 
 
+def build_now_session() -> PostSession:
+    """
+    Rolling 24-hour window ending right now.
+    Used for --run-now and the immediate startup run so the agent
+    always finds recent articles regardless of time of day.
+    """
+    now_utc = datetime.now(pytz.utc)
+    return PostSession(label="now", from_dt=now_utc - timedelta(hours=24), to_dt=now_utc)
+
+
 def build_morning_session() -> PostSession:
     """
     Morning (10 AM) — covers previous 5 PM → today 10 AM.
@@ -73,6 +83,14 @@ def build_evening_session() -> PostSession:
 
 
 # ── Scheduled jobs ────────────────────────────────────────────────────────────
+
+def now_job() -> None:
+    logger.info("Running immediate post (startup / on-demand)")
+    session = build_now_session()
+    result = run_post_pipeline(session)
+    if not result.success:
+        logger.error("Immediate post FAILED: %s", result.error)
+
 
 def morning_job() -> None:
     logger.info("Scheduler triggered: MORNING post")
@@ -123,8 +141,8 @@ def main() -> None:
     args = _parse_args()
 
     if args.run_now:
-        logger.info("Manual run requested: %s", args.run_now)
-        session = build_morning_session() if args.run_now == "morning" else build_evening_session()
+        logger.info("Manual run requested: %s — using rolling 24-hour window", args.run_now)
+        session = build_now_session()
         result = run_post_pipeline(session)
         status = "SUCCESS" if result.success else f"FAILED — {result.error}"
         logger.info("Manual run complete: %s", status)
@@ -132,6 +150,11 @@ def main() -> None:
 
     # Normal daemon mode
     register_schedules()
+
+    # Run one post immediately on startup instead of waiting for the first scheduled time
+    logger.info("Running initial post on startup…")
+    now_job()
+
     logger.info("Agent running. Waiting for scheduled times…")
 
     while True:

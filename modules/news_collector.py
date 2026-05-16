@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import requests
@@ -132,7 +132,19 @@ def collect_news(from_dt: datetime, to_dt: datetime) -> list[dict[str, str]]:
 
     if not all_articles:
         logger.warning("No articles fetched for window %s → %s", from_dt, to_dt)
-        return []
+        logger.info("Retrying with a broader 7-day lookback window…")
+
+        broader_from = max(from_dt - timedelta(days=7), datetime.now(timezone.utc) - timedelta(days=14))
+        for topic in config.NEWS_TOPICS:
+            try:
+                articles = _fetch_articles(topic, broader_from, to_dt)
+                all_articles.extend(articles)
+            except requests.RequestException as exc:
+                logger.error("Failed to fetch fallback news for %r: %s", topic, exc)
+
+        if not all_articles:
+            logger.warning("No articles fetched even after fallback window %s → %s", broader_from, to_dt)
+            return []
 
     # Sort by publishedAt descending (newest first)
     all_articles.sort(
@@ -141,6 +153,12 @@ def collect_news(from_dt: datetime, to_dt: datetime) -> list[dict[str, str]]:
     )
 
     clean = _deduplicate(all_articles)
+    if not clean and all_articles:
+        logger.warning(
+            "All fetched articles were already posted. Reusing recent articles to keep pipeline active."
+        )
+        clean = all_articles[: min(10, len(all_articles))]
+
     formatted = [_format_article(a) for a in clean]
 
     logger.info("Collected %d unique articles after deduplication", len(formatted))

@@ -55,7 +55,8 @@ def _local_image_path(session_label: str = "") -> str:
 def _generate_with_pollinations(prompt: str, dest_path: str) -> str:
     """
     Calls Pollinations.ai and saves the image to dest_path.
-    Returns dest_path.
+    Returns the public Pollinations URL when S3 is not configured, so the
+    image can still be published to Instagram.
     """
     encoded = urllib.parse.quote(prompt, safe="")
     url = (
@@ -69,7 +70,7 @@ def _generate_with_pollinations(prompt: str, dest_path: str) -> str:
     with open(dest_path, "wb") as fh:
         fh.write(resp.content)
     logger.info("Pollinations image saved: %s", dest_path)
-    return dest_path
+    return url
 
 
 # ── DALL-E 3 (OpenAI, paid) ───────────────────────────────────────────────────
@@ -77,7 +78,7 @@ def _generate_with_pollinations(prompt: str, dest_path: str) -> str:
 def _generate_with_dalle(prompt: str, dest_path: str) -> str:
     """
     Calls DALL-E 3, downloads the image, and saves it to dest_path.
-    Returns dest_path.
+    Returns the local file path. A public URL still requires S3.
     Note: OpenAI URLs expire after ~1 hour — always download immediately.
     """
     from openai import OpenAI

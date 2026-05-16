@@ -39,6 +39,9 @@ NEWS_PAGE_SIZE: int = 20          # articles to fetch per call
 # ── Instagram ────────────────────────────────────────────────────────────────
 INSTAGRAM_ACCESS_TOKEN: str = os.environ["INSTAGRAM_ACCESS_TOKEN"]
 INSTAGRAM_ACCOUNT_ID: str = os.environ["INSTAGRAM_ACCOUNT_ID"]
+META_APP_ID: str = os.getenv("META_APP_ID", "")
+META_APP_SECRET: str = os.getenv("META_APP_SECRET", "")
+REQUIRE_INSTAGRAM_PUBLISH: bool = os.getenv("REQUIRE_INSTAGRAM_PUBLISH", "true").lower() == "true"
 
 # ── AWS S3 image hosting ─────────────────────────────────────────────────────
 AWS_ACCESS_KEY_ID: str = os.getenv("AWS_ACCESS_KEY_ID", "")
